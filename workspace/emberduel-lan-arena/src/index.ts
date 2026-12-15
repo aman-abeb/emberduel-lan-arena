@@ -10,6 +10,7 @@ import {
   isFinished,
   step,
 } from './sim.js';
+import type { MatchState, PlayerInput } from './types.js';
 
 /** Options for a headless bot free-for-all match. */
 export interface BotMatchOptions {
@@ -32,18 +33,42 @@ export interface BotMatchResult {
 }
 
 /**
- * Runs a headless, network-free bot free-for-all with the given player count
- * and returns the final tick, winner and state hash. Useful as a local smoke
- * test of the simulation core.
- *
- * @param options - Match seed, player count and tick cap.
- * @returns The match result including the final state hash.
+ * Supplies the per-tick inputs for a driven match. Pure functions of the
+ * current state (and tick) keep driven matches deterministic and replayable.
  */
-export function runBotMatch(options: BotMatchOptions): BotMatchResult {
+export type InputProvider = (state: MatchState, tick: number) => PlayerInput[];
+
+/** Options for a headless match driven by an arbitrary input provider. */
+export interface MatchRunOptions extends BotMatchOptions {
+  /** Produces the inputs for each tick, e.g. bot AI or a recorded replay. */
+  inputsFor: InputProvider;
+}
+
+/** Outcome of a driven match, including every recorded per-tick input. */
+export interface MatchRunResult extends BotMatchResult {
+  /**
+   * The inputs consumed at each tick, in tick order. Together with the seed,
+   * this array is a complete, serializable replay of the match.
+   */
+  recordedInputs: PlayerInput[][];
+}
+
+/**
+ * Runs a headless, network-free match driven by `inputsFor`, recording every
+ * per-tick input array so the run can be replayed exactly from its seed and
+ * `recordedInputs`.
+ *
+ * @param options - Match seed, player count, tick cap and input provider.
+ * @returns The match result plus the recorded per-tick inputs.
+ */
+export function runMatch(options: MatchRunOptions): MatchRunResult {
   let state = createMatch({ seed: options.seed, playerCount: options.playerCount });
   const rng = createRng(options.seed);
+  const recordedInputs: PlayerInput[][] = [];
   while (state.tick < options.maxTicks && !isFinished(state)) {
-    state = step(state, botInputs(state), rng);
+    const inputs = options.inputsFor(state, state.tick);
+    recordedInputs.push(inputs.map((input) => ({ ...input })));
+    state = step(state, inputs, rng);
   }
   return {
     seed: state.seed,
@@ -52,7 +77,20 @@ export function runBotMatch(options: BotMatchOptions): BotMatchResult {
     winnerId: state.winnerId,
     finished: isFinished(state),
     stateHash: hashState(state),
+    recordedInputs,
   };
+}
+
+/**
+ * Runs a headless, network-free bot free-for-all with the given player count
+ * and returns the final tick, winner and state hash. Useful as a local smoke
+ * test of the simulation core.
+ *
+ * @param options - Match seed, player count and tick cap.
+ * @returns The match result including the final state hash.
+ */
+export function runBotMatch(options: BotMatchOptions): BotMatchResult {
+  return runMatch({ ...options, inputsFor: (state) => botInputs(state) });
 }
 
 /** Parsed command-line options. */
