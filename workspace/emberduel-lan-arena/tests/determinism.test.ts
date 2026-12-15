@@ -1,33 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { createRng } from '../src/rng.js';
-import { createInitialState, step } from '../src/sim.js';
+import { botInputs } from '../src/bots.js';
 import { hashState } from '../src/hash.js';
-import type { Input, InputMap } from '../src/types.js';
+import { createRng } from '../src/rng.js';
+import { createMatch, step } from '../src/sim.js';
+import type { PlayerInput } from '../src/types.js';
 
 const SEED = 0xc0ffee;
 const TICKS = 10_000;
 const MID_TICK = 5_000;
-
-/** Deterministic scripted input for one bot, purely a function of tick. */
-function scriptedInput(playerId: 'p1' | 'p2', tick: number): Input {
-  const phase = tick % 120;
-  if (playerId === 'p1') {
-    return {
-      up: phase < 30,
-      down: phase >= 60 && phase < 90,
-      left: tick % 80 < 40,
-      right: tick % 80 >= 40,
-      fire: tick % 25 === 0,
-    };
-  }
-  return {
-    up: tick % 70 < 35,
-    down: false,
-    left: false,
-    right: tick % 60 < 30,
-    fire: tick % 25 === 12,
-  };
-}
+const PLAYERS = 4;
 
 interface ReplayResult {
   finalHash: string;
@@ -35,57 +16,89 @@ interface ReplayResult {
   tick: number;
 }
 
-/** Replays a seeded match with scripted inputs and records hashes along the way. */
-function runReplay(seed: number, ticks: number): ReplayResult {
-  let state = createInitialState(seed, [
-    { id: 'p1', name: 'Ada' },
-    { id: 'p2', name: 'Babbage' },
-  ]);
+/** Replays a seeded 4-player bot match, recording hashes along the way. */
+function runBotReplay(seed: number, ticks: number): ReplayResult {
+  let state = createMatch({ seed, playerCount: PLAYERS });
   const rng = createRng(seed);
   let midHash = '';
   for (let t = 0; t < ticks; t += 1) {
-    const inputs: InputMap = {
-      p1: scriptedInput('p1', t),
-      p2: scriptedInput('p2', t),
+    state = step(state, botInputs(state), rng);
+    if (state.tick === MID_TICK) midHash = hashState(state);
+  }
+  return { finalHash: hashState(state), midHash, tick: state.tick };
+}
+
+/** Scripted movement-only inputs: a pure function of tick and player index. */
+function scriptedInputs(tick: number, playerCount: number): PlayerInput[] {
+  return Array.from({ length: playerCount }, (_, i) => {
+    const phase = tick / 50 + i * (Math.PI / 2);
+    return {
+      moveX: Math.cos(phase),
+      moveY: Math.sin(phase),
+      aimAngle: phase,
+      shoot: false,
     };
-    state = step(state, inputs, rng);
-    if (t === MID_TICK - 1) midHash = hashState(state);
+  });
+}
+
+/** Replays a seeded match with scripted inputs for the full tick count. */
+function runScriptedReplay(seed: number, playerCount: number, ticks: number): ReplayResult {
+  let state = createMatch({ seed, playerCount });
+  const rng = createRng(seed);
+  let midHash = '';
+  for (let t = 0; t < ticks; t += 1) {
+    state = step(state, scriptedInputs(t, playerCount), rng);
+    if (state.tick === MID_TICK) midHash = hashState(state);
   }
   return { finalHash: hashState(state), midHash, tick: state.tick };
 }
 
 describe('deterministic replay', () => {
-  it('produces identical state hashes for two seeded 10,000-tick runs', () => {
-    const a = runReplay(SEED, TICKS);
-    const b = runReplay(SEED, TICKS);
+  it('produces identical state hashes for two seeded 4-player 10,000-tick bot replays', () => {
+    const a = runBotReplay(SEED, TICKS);
+    const b = runBotReplay(SEED, TICKS);
     expect(a.tick).toBe(TICKS);
     expect(b.tick).toBe(TICKS);
     expect(a.finalHash).toBe(b.finalHash);
   });
 
-  it('matches the hash mid-replay at tick 5,000 across runs', () => {
-    const a = runReplay(SEED, TICKS);
-    const b = runReplay(SEED, TICKS);
+  it('matches the hash mid-replay at tick 5,000 across bot replay runs', () => {
+    const a = runBotReplay(SEED, TICKS);
+    const b = runBotReplay(SEED, TICKS);
+    expect(a.midHash).toBe(b.midHash);
+    expect(a.midHash).not.toBe('');
+  });
+
+  it('produces identical hashes for two seeded 10,000-tick scripted replays', () => {
+    const a = runScriptedReplay(SEED, PLAYERS, TICKS);
+    const b = runScriptedReplay(SEED, PLAYERS, TICKS);
+    expect(a.tick).toBe(TICKS);
+    expect(a.finalHash).toBe(b.finalHash);
     expect(a.midHash).toBe(b.midHash);
     expect(a.midHash).not.toBe('');
   });
 
   it('diverges when the seed differs', () => {
-    const a = runReplay(SEED, TICKS);
-    const b = runReplay(SEED + 1, TICKS);
+    const a = runBotReplay(SEED, TICKS);
+    const b = runBotReplay(SEED + 1, TICKS);
+    expect(a.finalHash).not.toBe(b.finalHash);
+  });
+
+  it('diverges when the player count differs', () => {
+    const a = runScriptedReplay(SEED, 4, TICKS);
+    const b = runScriptedReplay(SEED, 2, TICKS);
     expect(a.finalHash).not.toBe(b.finalHash);
   });
 
   it('step is pure: it does not mutate the previous state', () => {
-    const state = createInitialState(SEED, [
-      { id: 'p1', name: 'Ada' },
-      { id: 'p2', name: 'Babbage' },
-    ]);
+    const state = createMatch({ seed: SEED, playerCount: PLAYERS });
     const before = hashState(state);
-    const inputs: InputMap = {
-      p1: { up: true, down: false, left: false, right: true, fire: true },
-      p2: { up: false, down: true, left: true, right: false, fire: true },
-    };
+    const inputs: PlayerInput[] = state.players.map(() => ({
+      moveX: 1,
+      moveY: 0.5,
+      aimAngle: 1,
+      shoot: true,
+    }));
     step(state, inputs, createRng(SEED));
     expect(hashState(state)).toBe(before);
   });

@@ -1,4 +1,4 @@
-import type { GameState } from './types.js';
+import type { MatchState } from './types.js';
 
 /**
  * Serializes a value to JSON with object keys sorted recursively, so equal
@@ -37,13 +37,13 @@ export function fnv1aHex(text: string): string {
 }
 
 /**
- * Hashes a full game state into a short deterministic digest. Two runs that
+ * Hashes a full match state into a short deterministic digest. Two runs that
  * stay in lockstep produce identical digests at every tick; any divergence
  * (desync) shows up as a different hash.
  *
- * @param state - The game state to hash.
+ * @param state - The match state to hash.
  * @returns The 8-character hex digest of the state.
  */
-export function hashState(state: GameState): string {
+export function hashState(state: MatchState): string {
   return fnv1aHex(stableStringify(state));
 }
